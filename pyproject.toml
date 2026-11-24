@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cave-docre"
+version = "0.1.0"
+description = "CAVE for few-shot document-level relation extraction"
+requires-python = ">=3.11"
+dependencies = [
+    "torch==2.8.0",
+    "transformers==4.56.2",
+    "numpy==2.3.2",
+    "safetensors==0.8.0",
+]
+
+[tool.setuptools]
+packages = ["cave"]
+license-files = ["RAPL-LICENSE"]
+
+[tool.setuptools.package-data]
+cave = ["recipes/*.json.gz"]
