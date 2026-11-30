@@ -124,8 +124,8 @@ class Extractor(EpisodeReader):
         margin = self.margins.read(((d,), q, rs, (rs,)))
         return self.recovery.single(self.dec, (d,), q, rs, margin + 2.0)
 
-    def single_base(self, row):
-        base = improve(self, row, self.boundary)[1]
+    def single_base(self, row, measurement=None):
+        base = improve(self, row, self.boundary, measurement)[1]
         s, q, rs, shown = row
         return self.dic.decode(base, q, rs, s, shown, active_only=True)
 
@@ -134,12 +134,14 @@ class Extractor(EpisodeReader):
         s, q, rs, shown = row
         if len(s) != self.shots:
             raise ValueError("Episode support size differs from trained task")
-        z = self.margins.read(row)
         if len(s) == 1:
+            measurement = self.margins.read(row, True)
+            z = measurement[0]
             out = self.article.apply(
-                row, self.single_base(row), z, self.dic, self.article_rule
+                row, self.single_base(row, measurement), z, self.dic, self.article_rule
             )
         else:
+            z = self.margins.read(row)
             votes = [self.single(d, q, rr) for d, rr in zip(s, shown, strict=True)]
             joint = self.recovery.decision(self.dec, s, q, rs, shown, z + 2.0, votes)
             out = self.dic.decode(joint, q, rs, s, shown)

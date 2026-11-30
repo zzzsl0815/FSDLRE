@@ -7,6 +7,7 @@ import torch
 
 from .data import truth
 from .predicates import normalize
+from .structure import top_two
 
 GRID = np.arange(-3, 3.1, 0.5)
 
@@ -196,24 +197,21 @@ class Recovery:
         )
         return dec.predict(s, q, rs, (rs,), margin, score)[1]
 
-    def candidates(self, dec, s, q, rs, shown, native):
+    def candidates(self, dec, s, q, rs, shown, native, recoverable=None):
         base = native - np.array([self.offsets[r] for r in rs])
         score = base + self.path.score(s, q, rs, shown)
         _, k3 = dec.predict(s, q, rs, shown, native, score)
         _, sem = dec.predict(s, q, rs, shown, native, base)
-        eligible = (
-            np.argsort(
-                np.argsort(-native, axis=1, kind="stable"), axis=1, kind="stable"
-            )
-            < 2
-        )
-        candidates = eligible & sem & ~k3 & k3.any(0)
+        candidates = top_two(native) & sem & ~k3 & k3.any(0)
+        if recoverable is not None:
+            candidates &= recoverable
         offers = []
+        if not candidates.any():
+            return k3, offers
         h, t, vec = self.geometry(q)
-        for j, r in enumerate(rs):
+        for j in np.flatnonzero(candidates.any(0)):
+            r = rs[j]
             ix = np.flatnonzero(candidates[:, j])
-            if not len(ix):
-                continue
             anchor = np.flatnonzero(k3[:, j])
             top = anchor[np.argsort(-score[anchor, j], kind="stable")[:16]]
             p = np.mean(
@@ -237,17 +235,15 @@ class Recovery:
 
     def decision(self, dec, s, q, rs, shown, native, singles):
         assert len(s) == len(shown) == len(singles) == 3 and q not in s
-        k3, offers = self.candidates(dec, s, q, rs, shown, native)
-        votes = np.zeros_like(k3, int)
-        num = np.zeros(len(rs), int)
+        repeated = np.array([sum(r in rel for rel in shown) >= 2 for r in rs])
+        k3, offers = self.candidates(dec, s, q, rs, shown, native, repeated)
+        supported = np.zeros_like(k3)
         for rel, mask in zip(shown, singles, strict=True):
             loc = [rs.index(r) for r in rel]
-            num[loc] += 1
-            votes[:, loc] += mask
-        final = k3 & ~((num >= 2) & (votes == 0))
+            supported[:, loc] |= mask
+        final = k3 & (~repeated | supported)
         for j, ix, features in offers:
-            if num[j] >= 2:
-                final[ix, j] = logits(features, self.coef) >= self.cut
+            final[ix, j] = logits(features, self.coef) >= self.cut
         overflow = final.sum(1) > 2
         final[overflow] &= k3[overflow]
         return final

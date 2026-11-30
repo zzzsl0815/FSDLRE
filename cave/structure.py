@@ -76,17 +76,10 @@ def apply_rule(graph, rule, cache):
     return result
 
 
-def induce(graph, r):
-    goal = graph["r:" + r]
-    neighbor = neighborhood(graph)
-    cache = {}
-
-    def admissible(k):
-        return k.lstrip("~") != "r:" + r
-
+def induce(graph, neighbor, goal, cache):
     candidates = set()
     for h, t in goal:
-        candidates.update((k,) for k in neighbor[h][t] if admissible(k))
+        candidates.update((k,) for k in neighbor[h][t])
         for m in neighbor[h]:
             if m == t:
                 continue
@@ -94,18 +87,14 @@ def induce(graph, r):
                 (a, b)
                 for a in neighbor[h][m]
                 for b in neighbor[m].get(t, ())
-                if admissible(a) and admissible(b)
             )
     ret = []
     for rule in sorted(candidates):
         p = apply_rule(graph, rule, cache)
-        n = len(p & goal)
-        if not n:
-            continue
         # Denominator includes every support pair satisfying the body, even when no head relation is annotated.
-        ret.append(
-            (rule, (n + 0.25) / (len(p) + 1), n, len(p), any("r:" in k for k in rule))
-        )
+        confidence = (len(p & goal) + 0.25) / (len(p) + 1)
+        if confidence >= 0.60:
+            ret.append((rule, confidence))
     return ret
 
 
@@ -176,18 +165,15 @@ class LocalRuleCompletion:
         self.scope = EvidenceScope(source_log_ratio)
 
     def prepare(self, support_document, relations):
-        patterns = text_edges(support_document)
+        # The decoder accepts only phrase paths without the reserved relation marker.
+        graph = {k: v for k, v in text_edges(support_document).items() if "r:" not in k}
+        neighbor = neighborhood(graph)
+        facts = {r: set() for r in relations}
         for f in support_document["labels"]:
-            if f["r"] in relations:
-                add(patterns, "r:" + f["r"], f["h"], f["t"])
-        rules = {}
-        for r in relations:
-            rules[r] = [
-                (rule, confidence)
-                for rule, confidence, _, __, semantic in induce(patterns, r)
-                if not semantic and confidence >= 0.60
-            ]
-        return rules
+            if f["r"] in facts and f["h"] != f["t"]:
+                facts[f["r"]].add((f["h"], f["t"]))
+        cache = {}
+        return {r: induce(graph, neighbor, goal, cache) for r, goal in facts.items()}
 
     def predict(self, query, relations, prepared, incumbent, native):
         locality, rules = prepared
@@ -230,12 +216,22 @@ class LocalRuleCompletion:
         return kept
 
 
+def top_two(scores):
+    order = np.argsort(-scores, axis=1, kind="stable")[:, :2]
+    keep = np.zeros(scores.shape, dtype=bool)
+    np.put_along_axis(keep, order, True, axis=1)
+    return keep
+
+
 class Decoder:
     def __init__(self, raw, shape_prior):
         self.raw = raw
         self.rules = LocalRuleCompletion(shape_prior)
         self.single = lru_cache(maxsize=1000)(
             lambda d, rs: self.rules.prepare(raw[d], rs)
+        )
+        self.locality = lru_cache(maxsize=96)(
+            lambda sup, rs: self.rules.scope.support([raw[d] for d in sup], rs)
         )
 
     def predict(self, sup, q, rs, terms, z, score=None):
@@ -244,7 +240,7 @@ class Decoder:
             raise ValueError("Query document also used as support")
         if score is None:
             score = z
-        pri = self.rules.scope.support([self.raw[d] for d in sup], rs)
+        pri = self.locality(tuple(sup), tuple(rs))
         compiled = [self.single(d, t) for d, t in zip(sup, terms)]
         rules = {}
         for r in rs:
@@ -253,7 +249,6 @@ class Decoder:
                 for rule, weight in a.get(r, []):
                     w[rule].append(weight)
             rules[r] = [(t, float(np.mean(ws))) for t, ws in w.items()]
-        ranks = np.argsort(np.argsort(-z, axis=1, kind="stable"), axis=1, kind="stable")
-        native = (score > 0) & (ranks < 2)
+        native = (score > 0) & top_two(z)
         doc = {key: self.raw[q][key] for key in ("sents", "vertexSet")}
         return native, self.rules.predict(doc, rs, (pri, rules), native, score)

@@ -6,6 +6,7 @@ from torch.nn.utils.rnn import pad_sequence
 
 from .backbone import Document
 from .data import parse_document
+from .structure import top_two
 
 
 class Margins:
@@ -91,14 +92,24 @@ class Margins:
 
 
 class EpisodeReader:
-    def candidates(self, row):
+    def candidates(self, row, measurement=None):
         s, q, rs, shown = row
-        z, parts = self.margins.read(row, True)
+        z, parts = self.margins.read(row, True) if measurement is None else measurement
         base = self.dec.predict(s, q, rs, shown, z)[1]
-        native, relaxed = self.dec.predict(s, q, rs, shown, z + 5.0)
-        e, j = np.where(
-            (z <= 0) & native & relaxed & ~base & (base.sum(1) < 2)[:, None]
+        shifted = z + 5.0
+        borderline = (
+            (z <= 0)
+            & (shifted > 0)
+            & top_two(shifted)
+            & ~base
+            & (base.sum(1) < 2)[:, None]
         )
+        # Phrase completion can add only to an empty native relation column.
+        # The boundary verifier considers only entries already in the shifted native mask.
+        borderline = self.dec.rules.scope.apply(
+            borderline, self.raw[q]["vertexSet"], rs, self.dec.locality(s, rs)
+        )
+        e, j = np.where(borderline)
         if not len(e):
             return base, e, j, np.empty((0, 12), np.float32)
         gap, spread, contrast = parts
@@ -158,8 +169,8 @@ def boundary_scores(features, params):
     return (features - params["mu"]) / params["sd"] @ beta[:-1] + beta[-1]
 
 
-def improve(reader, row, params):
-    base, e, j, x = reader.candidates(row)
+def improve(reader, row, params, measurement=None):
+    base, e, j, x = reader.candidates(row, measurement)
     final = base.copy()
     if len(e) and params["verifier"] is not None:
         field = np.array([reader.lookup[r] for r in row[2]])[j]

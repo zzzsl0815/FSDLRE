@@ -332,8 +332,9 @@ def fit_article_rule(
     singletons = []
     for row in dev_rows:
         (s,), q, rs, _ = row
-        z = reader.margins.read(row)
-        old = reader.single_base(row)
+        measurement = reader.margins.read(row, True)
+        z = measurement[0]
+        old = reader.single_base(row, measurement)
         room = 2 - old.sum(1)
         singletons.extend(
             ctx.article[q, rs[j]] for j in np.flatnonzero(old.sum(0) == 1)
