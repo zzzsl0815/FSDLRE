@@ -12,6 +12,7 @@ from torch import nn
 from transformers import AutoModel, AutoTokenizer
 
 from .predicates import normalize as norm
+from .structure import admit
 
 STOP = set(
     "the and for are but from into with such been have whose this than that which subject object item entities entity particular used when where other using use often person".split()
@@ -398,7 +399,6 @@ class ArticleEvidence:
 
     def apply(self, row, old, z, dictionary, rule):
         (s,), q, rs, _ = row
-        result = old.copy()
         offers = []
         room = 2 - old.sum(1)
         params = rule["parameters"]
@@ -414,9 +414,7 @@ class ArticleEvidence:
             prob = np.exp(-np.logaddexp(0.0, -logit))
             if prob >= rule["add"]:
                 offers.append((-prob, e, j))
-        for _, e, j in sorted(offers):
-            if result[e].sum() < 2:
-                result[e, j] = True
+        result = admit(old.copy(), offers)
         for j in np.flatnonzero(old.sum(0) == 1):
             if self.article[q, rs[j]] < rule["veto"]:
                 result[:, j] = False

@@ -11,6 +11,7 @@ from transformers import AutoTokenizer
 
 from .article import ArticleEvidence
 from .backbone import CAVE
+from .configuration import ThreeDoc, checksum, calibration_location, verify
 from .data import parse_relations, truth
 from .decode import EpisodeReader, Margins, improve
 from .multisupport import Recovery, offsets, path_reader
@@ -70,7 +71,19 @@ class Extractor(EpisodeReader):
         k,
         types=False,
         calibrating=False,
+        config=None,
     ):
+        if k == 3 and not calibrating:
+            config = config or ThreeDoc()
+            task = read(run / "task.json")
+            if task["shots"] != k:
+                raise ValueError("Checkpoint support size differs from requested task")
+            self.identity, calibration = calibration_location(
+                run, task, checksum(run / "model.pt"), config
+            )
+            run = calibration.parent
+            verify(calibration, self.identity, run)
+            config.apply(net)
         self.raw = raw
         self.lookup = {r: i for i, r in enumerate(fields)}
         self.shots = k
@@ -97,13 +110,14 @@ class Extractor(EpisodeReader):
         if calibrating:
             return
         if k == 3:
-            with np.load(run / "calibration.npz") as bank:
+            with np.load(calibration / "calibration.npz") as bank:
                 shifts = offsets(
                     bank["fields"].tolist(),
                     bank["bank"],
                     bank["curves"],
                     fields,
                     embeddings,
+                    config.k_cal,
                 )
             with np.load(run / "source-edge.npz") as bank:
                 paths = path_reader(raw, pairs, bank, device)
@@ -112,7 +126,7 @@ class Extractor(EpisodeReader):
                 pairs,
                 paths,
                 shifts,
-                read(run / "continuation-head.json")["heads"]["anchor"],
+                read(calibration / "continuation-head.json")["heads"]["anchor"],
             )
             self.single = lru_cache(maxsize=512)(self._single)
         else:
@@ -122,7 +136,7 @@ class Extractor(EpisodeReader):
 
     def _single(self, d, q, rs):
         margin = self.margins.read(((d,), q, rs, (rs,)))
-        return self.recovery.single(self.dec, (d,), q, rs, margin + 2.0)
+        return self.recovery.single(self.dec, (d,), q, rs, margin)
 
     def single_base(self, row, measurement=None):
         base = improve(self, row, self.boundary, measurement)[1]
@@ -142,8 +156,8 @@ class Extractor(EpisodeReader):
             )
         else:
             z = self.margins.read(row)
-            votes = [self.single(d, q, rr) for d, rr in zip(s, shown, strict=True)]
-            joint = self.recovery.decision(self.dec, s, q, rs, shown, z + 2.0, votes)
+            votes = (self.single(d, q, rr) for d, rr in zip(s, shown, strict=True))
+            joint = self.recovery.decision(self.dec, s, q, rs, shown, z, votes)
             out = self.dic.decode(joint, q, rs, s, shown)
         if self.type_rule is not None:
             out = self.type_rule.apply(row, out, z)
@@ -167,10 +181,13 @@ def main():
     p.add_argument("--bert", default="bert-base-cased")
     p.add_argument("--device", default="cuda")
     p.add_argument("--output", type=Path, help="Write decoded triples as JSON lines")
+    p.add_argument("--metrics", type=Path, help="Save official relation counts and run identity")
+    ThreeDoc.arguments(p)
     args = p.parse_args()
     torch.set_float32_matmul_precision("highest")
     net, tok, meta = load_model(args.run, args.bert, args.device)
     b, d, k = meta["benchmark"], meta["domain"], meta["shots"]
+    config = ThreeDoc.from_args(args, k)
     if read(args.shared / "benchmark.json")["benchmark"] != b:
         raise ValueError(
             "Shared assets and trained task belong to different benchmarks"
@@ -190,7 +207,8 @@ def main():
         )
     )
     raw = read(args.data / "dataset" / f"test_{corpus}.json")
-    panel = read(args.data / "dataset" / f"test_{corpus}_{k}_doc_indices.json")
+    panel_path = args.data / "dataset" / f"test_{corpus}_{k}_doc_indices.json"
+    panel = read(panel_path)
     fields = sorted({r for ep in panel for r in ep["labeled_relations"]})
     model = Extractor(
         net,
@@ -204,6 +222,7 @@ def main():
         args.shared,
         k,
         b == "fredo" and d == "indomain",
+        config=config,
     )
     counts = {r: np.zeros(3, dtype=np.int64) for r in fields}
     from contextlib import nullcontext
@@ -233,15 +252,18 @@ def main():
                         json.dumps(dict(episode=i, query=q, triples=triples)) + "\n"
                     )
                 n += 1
-    print(
-        json.dumps(
-            dict(
-                queries=n,
-                macro_f1=macro(counts),
-                per_relation={r: v.tolist() for r, v in counts.items()},
-            )
-        )
+    identity = model.identity if k == 3 else {**meta, "checkpoint": checksum(args.run / "model.pt")}
+    metrics = dict(
+        **identity,
+        panel_sha256=checksum(panel_path),
+        queries=n,
+        macro_f1=macro(counts),
+        per_relation={r: v.tolist() for r, v in counts.items()},
     )
+    if args.metrics:
+        with args.metrics.open("x") as file:
+            json.dump(metrics, file, indent=2)
+    print(json.dumps(metrics))
 
 
 if __name__ == "__main__":

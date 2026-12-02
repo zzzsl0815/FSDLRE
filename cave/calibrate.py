@@ -5,6 +5,7 @@ import fcntl
 import gzip
 import hashlib
 import json
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +14,7 @@ import torch
 
 from .article import ArticleEvidence
 from .data import document_id, parse_relations, schedule, source_docs, truth
+from .configuration import ThreeDoc, checksum, calibration_location, receipt, verify
 from .decode import Margins, boundary_scores, per_edge_order
 from .fit_article import fit_article
 from .fit_predicates import fit_predicates
@@ -54,7 +56,7 @@ def logistic(x, y, w):
     return beta
 
 
-def utility(packs, offset):
+def utility(packs):
     allr = sorted({r for _, rows, _, _ in packs for _, _, rs, _ in rows for r in rs})
     rid = {r: j for j, r in enumerate(allr)}
     c = np.zeros((2, len(GRID), len(allr), 3), int)
@@ -66,7 +68,7 @@ def utility(packs, offset):
                 < 2
             )
             for j, delta in enumerate(GRID):
-                p = (z + offset > delta) & elig
+                p = (z > delta) & elig
                 c[int(policy == "uniform"), j, [rid[r] for r in rs]] += np.stack(
                     ((p & (y > 0)).sum(0), (p & (y == 0)).sum(0), (~p * y).sum(0)),
                     axis=1,
@@ -157,7 +159,7 @@ def fit_boundary(reader, rows, fields):
 
 
 @torch.inference_mode()
-def fit_three(reader, net, tok, bert, raw, catalog, recipe, folder, fields):
+def fit_three(reader, net, tok, bert, raw, catalog, recipe, folder, fields, neighbors=5, assets=None):
     packs = []
     for panel in recipe["three"]:
         rows = []
@@ -169,7 +171,7 @@ def fit_three(reader, net, tok, bert, raw, catalog, recipe, folder, fields):
         packs.append((raw, rows, [reader.margins.read(row) for row in rows], policies))
 
     def bank(parts):
-        rr, curves = utility(parts, 2.0)
+        rr, curves = utility(parts)
         return rr, embed(catalog, rr, tok, bert), curves
 
     rr, emb, curves = bank(packs)
@@ -177,16 +179,16 @@ def fit_three(reader, net, tok, bert, raw, catalog, recipe, folder, fields):
     rr, emb, curves = bank(packs[:1])
     _, rows, margins, _ = packs[0]
     visible = sorted({r for row in rows for r in row[2]})
-    shifts = offsets(rr, emb, curves, visible, embed(catalog, visible, tok, bert))
+    shifts = offsets(rr, emb, curves, visible, embed(catalog, visible, tok, bert), neighbors)
     pairs = [x.astype(np.float16) for x in extract(net, tok, raw)]
-    with np.load(folder / "source-edge.npz") as proj:
+    with np.load((assets or folder) / "source-edge.npz") as proj:
         paths = path_reader(raw, pairs, proj, next(net.parameters()).device)
     rec = Recovery(raw, pairs, paths, shifts, None)
     data = []
     base = np.zeros((len(fields), 3), int)
     for row, z in zip(rows, margins, strict=True):
         s, q, rs, shown = row
-        mask, offers = rec.candidates(reader.dec, s, q, rs, shown, z + 2.0)
+        mask, offers = rec.candidates(reader.dec, s, q, rs, shown, z)
         yy = truth(raw[q], rs)
         indices = [reader.lookup[r] for r in rs]
         base[indices] += counts(mask, yy)
@@ -360,6 +362,7 @@ def main():
     for name in ("data", "run", "shared"):
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--bert", default="bert-base-cased")
+    ThreeDoc.arguments(p)
     args = p.parse_args()
     torch.manual_seed(42)
     torch.set_num_threads(2)
@@ -367,6 +370,7 @@ def main():
     net, tok, meta = load_model(args.run, args.bert, "cuda")
     net.requires_grad_(False)
     b, k = meta["benchmark"], meta["shots"]
+    config = ThreeDoc.from_args(args, k)
     recipe = json.loads(
         gzip.decompress(
             (Path(__file__).parent / "recipes" / (b + ".json.gz")).read_bytes()
@@ -404,7 +408,22 @@ def main():
         if k == 1 and not (shared / "article-ready.json").exists():
             fit_article(args.bert, tok, "cuda", shared, raw, fields, defs, recipe, b)
             write(shared / "article-ready.json", identity)
-    fit_predicates(net, tok, raw, fields, args.run, meta["seed"])
+    assets = args.run
+    if k == 3:
+        config.apply(net)
+        identity, folder = calibration_location(args.run, meta, checksum(args.run / "model.pt"), config)
+        assets = folder.parent
+        assets.mkdir(parents=True, exist_ok=True)
+        with (assets / "fit.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if folder.exists():
+                verify(folder, identity, assets)
+                return
+            if not (assets / "predicates-ready.json").exists():
+                fit_predicates(net, tok, raw, fields, assets, meta["seed"])
+                write(assets / "predicates-ready.json", {"checkpoint": identity["checkpoint"]})
+    else:
+        fit_predicates(net, tok, raw, fields, assets, meta["seed"])
     reader = Extractor(
         net,
         tok,
@@ -413,15 +432,24 @@ def main():
         defs,
         dev_cat,
         dev_fields,
-        args.run,
+        assets,
         shared,
         k,
         calibrating=True,
     )
     if k == 3:
-        fit_three(
-            reader, net, tok, args.bert, dev, dev_cat, recipe, args.run, dev_fields
-        )
+        with (assets / "fit.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if folder.exists():
+                verify(folder, identity, assets)
+                return
+            with tempfile.TemporaryDirectory(dir=assets) as tmp:
+                stage = Path(tmp) / "calibration"
+                stage.mkdir()
+                fit_three(reader, net, tok, args.bert, dev, dev_cat, recipe, stage,
+                          dev_fields, config.k_cal, assets)
+                write(stage / "manifest.json", receipt(stage, identity, assets))
+                stage.rename(folder)
     else:
         rows = [
             episode(dev, e["support"], q, e["relations"])

@@ -8,6 +8,7 @@ from torch.nn.utils.rnn import pad_sequence
 from transformers import AutoModel
 
 from .data import parse_document, truth
+from .structure import admit
 
 
 def network(n):
@@ -140,8 +141,8 @@ class Dictionary:
         )
 
     def decode(self, base, q, rs, s, ann, active_only=False):
-        final = base.copy()
         offers = []
+        room = base.sum(1) < 2
         for j, r in enumerate(rs):
             active = bool(base[:, j].any())
             if active_only and not active:
@@ -151,13 +152,11 @@ class Dictionary:
             if support < 0:
                 continue
             val = self.detector.val[q][:, h] - delta
-            pool = np.flatnonzero((~base[:, j]) & (base.sum(1) < 2) & (val >= 0))
+            pool = np.flatnonzero((~base[:, j]) & room & (val >= 0))
             take = pool[np.argsort(-val[pool], kind="stable")[:cap]]
             for e in take:
-                offers.append((support, float(val[e]), int(e), j))
-        for _, _, e, j in sorted(offers, key=lambda a: (-a[0], -a[1], a[2], a[3])):
-            if final[e].sum() < 2:
-                final[e, j] = True
+                offers.append((-support, -float(val[e]), int(e), j))
+        final = admit(base.copy(), offers)
         assert np.all(final.sum(1) <= 2) and (final | base == final).all()
         return final
 

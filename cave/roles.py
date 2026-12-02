@@ -65,6 +65,8 @@ class AnchorLikelihood(nn.Module):
     def __init__(self, width=1536, rank=64):
         super().__init__()
         self.kernel = SupportLabelMass(width=width, rank=rank)
+        self.shrinkage = 3.0
+        self.smoothing = 0.25
         self.gain = nn.Parameter(torch.ones(()))
         self.role_weight = nn.Parameter(torch.full((2,), -1.25))
         self.rival_weight = nn.Parameter(torch.full((2,), -1.25))
@@ -108,7 +110,7 @@ class AnchorLikelihood(nn.Module):
         return SupportEvidence(
             torch.cat([self.kernel.embed(x) for x in pairs]),
             groups,
-            matched / (matched + 3),
+            matched / (matched + self.shrinkage),
             active / total.clamp_min(1),
         )
 
@@ -127,7 +129,7 @@ class AnchorLikelihood(nn.Module):
             n, h, t = _endpoints(len(q), q.device)
             for side, (pos, neg) in enumerate(((ph, nh), (pt, nt))):
                 # Symmetric pseudo-observation prevents an empty or tiny neighborhood from dominating.
-                contrast = ((pos + 0.25 * background) / (neg + 0.25 * background)).log()
+                contrast = ((pos + self.smoothing * background) / (neg + self.smoothing * background)).log()
                 rel = state.reliability[side]
                 result = result + F.softplus(self.role_weight[side]) * rel * contrast
                 evidence = global_evidence + rel * contrast

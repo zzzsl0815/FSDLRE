@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from functools import lru_cache
+from heapq import nsmallest
 
 import numpy as np
 
@@ -210,10 +211,19 @@ class LocalRuleCompletion:
                     candidates, key=lambda row: (-candidates[row], -native[row, j], row)
                 )
                 offers.append((-candidates[a], -native[a, j], r, a, j))
-        for _, __, r, row, j in sorted(offers):
-            if kept[row].sum() < 2:
-                kept[row, j] = True
-        return kept
+        return admit(kept, offers)
+
+
+def admit(predictions, offers):
+    """Each stage offers distinct new (pair, relation) entries, lowest priority key first."""
+    by_pair = defaultdict(list)
+    for offer in offers:
+        by_pair[offer[-2]].append(offer)
+    for pair, options in by_pair.items():
+        room = 2 - int(predictions[pair].sum())
+        for offer in nsmallest(room, options):
+            predictions[pair, offer[-1]] = True
+    return predictions
 
 
 def top_two(scores):
@@ -234,12 +244,10 @@ class Decoder:
             lambda sup, rs: self.rules.scope.support([raw[d] for d in sup], rs)
         )
 
-    def predict(self, sup, q, rs, terms, z, score=None):
-        """Rank by native margins and filter by the optionally calibrated scores."""
+    def prepare(self, sup, q, rs, terms, z):
+        """Share one native shortlist and the support rules across decision scores."""
         if q in sup:
             raise ValueError("Query document also used as support")
-        if score is None:
-            score = z
         pri = self.locality(tuple(sup), tuple(rs))
         compiled = [self.single(d, t) for d, t in zip(sup, terms)]
         rules = {}
@@ -249,6 +257,15 @@ class Decoder:
                 for rule, weight in a.get(r, []):
                     w[rule].append(weight)
             rules[r] = [(t, float(np.mean(ws))) for t, ws in w.items()]
-        native = (score > 0) & top_two(z)
+        eligible = top_two(z)
         doc = {key: self.raw[q][key] for key in ("sents", "vertexSet")}
-        return native, self.rules.predict(doc, rs, (pri, rules), native, score)
+
+        def decode(score):
+            native = (score > 0) & eligible
+            return native, self.rules.predict(doc, rs, (pri, rules), native, score)
+
+        return eligible, decode
+
+    def predict(self, sup, q, rs, terms, z, score=None):
+        _, decode = self.prepare(sup, q, rs, terms, z)
+        return decode(z if score is None else score)

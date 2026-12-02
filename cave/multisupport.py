@@ -7,7 +7,6 @@ import torch
 
 from .data import truth
 from .predicates import normalize
-from .structure import top_two
 
 GRID = np.arange(-3, 3.1, 0.5)
 
@@ -17,13 +16,15 @@ def best(x):
     return int(a[np.argmin(np.abs(GRID[a]))])
 
 
-def offsets(fields, bank, curves, ids, x):
+def offsets(fields, bank, curves, ids, x, neighbors=5):
     center = bank.mean(0)
     unit = lambda a: a / np.maximum(np.linalg.norm(a, axis=1, keepdims=True), 1.0e-8)
     sim = unit(x - center) @ unit(bank - center).T
     ok = np.array([[r != s for s in fields] for r in ids])
     sim[~ok] = -np.inf
-    n = min(5, int(ok.sum(1).min()))
+    n = min(neighbors, int(ok.sum(1).min()))
+    if n < 1:
+        raise ValueError("Calibration requires an eligible source relation")
     neighbors = np.argsort(-sim, axis=1, kind="stable")[:, :n]
     return dict(
         zip(ids, [float(GRID[best(v)]) for v in curves[neighbors].mean(1)], strict=True)
@@ -200,11 +201,14 @@ class Recovery:
     def candidates(self, dec, s, q, rs, shown, native, recoverable=None):
         base = native - np.array([self.offsets[r] for r in rs])
         score = base + self.path.score(s, q, rs, shown)
-        _, k3 = dec.predict(s, q, rs, shown, native, score)
-        _, sem = dec.predict(s, q, rs, shown, native, base)
-        candidates = top_two(native) & sem & ~k3 & k3.any(0)
+        shortlist, decode = dec.prepare(s, q, rs, shown, native)
+        _, k3 = decode(score)
+        candidates = shortlist & ~k3 & k3.any(0)
         if recoverable is not None:
             candidates &= recoverable
+        if candidates.any():
+            _, without_path = decode(base)
+            candidates &= without_path
         offers = []
         if not candidates.any():
             return k3, offers
@@ -234,9 +238,11 @@ class Recovery:
         return k3, offers
 
     def decision(self, dec, s, q, rs, shown, native, singles):
-        assert len(s) == len(shown) == len(singles) == 3 and q not in s
+        assert len(s) == len(shown) == 3 and q not in s
         repeated = np.array([sum(r in rel for rel in shown) >= 2 for r in rs])
         k3, offers = self.candidates(dec, s, q, rs, shown, native, repeated)
+        if not k3[:, repeated].any():
+            return k3
         supported = np.zeros_like(k3)
         for rel, mask in zip(shown, singles, strict=True):
             loc = [rs.index(r) for r in rel]

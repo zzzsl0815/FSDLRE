@@ -6,7 +6,7 @@ from torch.nn.utils.rnn import pad_sequence
 
 from .backbone import Document
 from .data import parse_document
-from .structure import top_two
+from .structure import admit, top_two
 
 
 class Margins:
@@ -173,17 +173,11 @@ def improve(reader, row, params, measurement=None):
     base, e, j, x = reader.candidates(row, measurement)
     final = base.copy()
     if len(e) and params["verifier"] is not None:
-        field = np.array([reader.lookup[r] for r in row[2]])[j]
-        data = dict(
-            features=x,
-            row=np.zeros(len(e), int),
-            edge=e,
-            field=field,
-            capacity=2 - base.sum(1)[e],
+        score = boundary_scores(x, params)
+        offers = (
+            (-score[i], reader.lookup[row[2][j[i]]], e[i], j[i])
+            for i in np.flatnonzero(score >= params["verifier"])
         )
-        score = boundary_scores(data["features"], params)
-        take = per_edge_order(data, score)
-        take = take[score[take] >= params["verifier"]]
-        final[e[take], j[take]] = True
+        admit(final, offers)
     assert (final | base == final).all() and (final.sum(1) <= 2).all()
     return base, final
