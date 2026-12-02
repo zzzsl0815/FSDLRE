@@ -59,15 +59,4 @@ For pooled predictions and individual votes, the decision score is the raw relat
 
 For a different setting, pass matching options to `cave.calibrate` and `cave.predict`. With an existing 3-Doc checkpoint, rerun calibration once for each setting. Calibration writes the curves and recovery classifier under `$RUN/source-threshold-v2`, keyed by checkpoint hash and parameters. Prediction verifies their manifest. Training and 1-Doc decoding use temperature 0.12, shrinkage 3 and smoothing 0.25.
 
-## Official test results
-
-Relation-macro F1, reported as mean ± sample standard deviation over the five seeds listed above.
-
-| Benchmark | In-domain 1-Doc | In-domain 3-Doc | Cross-domain 1-Doc | Cross-domain 3-Doc |
-|---|---:|---:|---:|---:|
-| ReFREDo | 17.367 ± 0.847 | 20.203 ± 0.671 | 8.072 ± 0.344 | 8.954 ± 0.852 |
-| FREDo | 9.387 ± 0.444 | 11.069 ± 0.750 | 7.802 ± 0.519 | 7.936 ± 0.621 |
-
-Evaluation reports relation-macro F1 on a 0–100 scale and TP, FP and FN per relation. The four official settings evaluate 45,000, 15,000, 9,000 and 3,000 queries per seed, respectively, in the order in-domain 1-Doc, in-domain 3-Doc, cross-domain 1-Doc and cross-domain 3-Doc. Use `--metrics metrics.json` to save the scores, checkpoint identity and official panel checksum. To save extracted triples, add `--output predictions.jsonl` to the prediction command. Each record identifies the episode, query and directed triples in head–relation–tail order.
-
 The tokenization, long-document encoding, base prototypes and training losses build on RAPL. [RAPL paper](https://aclanthology.org/2023.emnlp-main.316/) · [Upstream license](RAPL-LICENSE)
