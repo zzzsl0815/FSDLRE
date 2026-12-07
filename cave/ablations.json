@@ -1,0 +1,7 @@
+{
+  "full": {},
+  "without_P": {"path": false},
+  "without_S": {"structure": false},
+  "without_B": {"predicate": false},
+  "without_A": {"source_supervision": false}
+}

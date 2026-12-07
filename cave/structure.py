@@ -244,28 +244,15 @@ class Decoder:
             lambda sup, rs: self.rules.scope.support([raw[d] for d in sup], rs)
         )
 
-    def prepare(self, sup, q, rs, terms, z):
-        """Share one native shortlist and the support rules across decision scores."""
-        if q in sup:
-            raise ValueError("Query document also used as support")
-        pri = self.locality(tuple(sup), tuple(rs))
-        compiled = [self.single(d, t) for d, t in zip(sup, terms)]
+    def apply(self, support, query, relations, shown, native, score):
+        priors = self.locality(support, relations)
+        compiled = [self.single(d, visible) for d, visible in zip(support, shown, strict=True)]
         rules = {}
-        for r in rs:
-            w = defaultdict(list)
-            for a in compiled:
-                for rule, weight in a.get(r, []):
-                    w[rule].append(weight)
-            rules[r] = [(t, float(np.mean(ws))) for t, ws in w.items()]
-        eligible = top_two(z)
-        doc = {key: self.raw[q][key] for key in ("sents", "vertexSet")}
-
-        def decode(score):
-            native = (score > 0) & eligible
-            return native, self.rules.predict(doc, rs, (pri, rules), native, score)
-
-        return eligible, decode
-
-    def predict(self, sup, q, rs, terms, z, score=None):
-        _, decode = self.prepare(sup, q, rs, terms, z)
-        return decode(z if score is None else score)
+        for relation in relations:
+            weights = defaultdict(list)
+            for table in compiled:
+                for rule, weight in table.get(relation, []):
+                    weights[rule].append(weight)
+            rules[relation] = [(rule, float(np.mean(values))) for rule, values in weights.items()]
+        doc = {key: self.raw[query][key] for key in ("sents", "vertexSet")}
+        return self.rules.predict(doc, relations, (priors, rules), native, score)

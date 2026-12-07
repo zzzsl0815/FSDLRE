@@ -1,29 +1,24 @@
-"""Decode the published FREDo/ReFREDo episodes and compute relation-macro F1."""
+"""Evaluate a shared CAVE checkpoint on an official one- or three-document index."""
 
 import argparse
 import json
-from functools import lru_cache
+import math
+from contextlib import nullcontext
+from dataclasses import asdict
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
 import torch
 from transformers import AutoTokenizer
 
-from .article import ArticleEvidence
 from .backbone import CAVE
-from .configuration import ThreeDoc, checksum, calibration_location, verify
+from .configuration import Ablation, Matching, calibration_location, checksum, verify
 from .data import parse_relations, truth
-from .decode import EpisodeReader, Margins, improve
-from .multisupport import Recovery, offsets, path_reader
-from .predicates import (
-    Dictionary,
-    PredicateScores,
-    RoleThreshold,
-    embed,
-    extract,
-    normalize,
-)
-from .structure import Decoder
+from .decode import Margins
+from .multisupport import offsets, path_reader
+from .predicates import Dictionary, PredicateScores, embed, extract, normalize
+from .structure import Decoder, top_two
 
 
 def read(path):
@@ -55,113 +50,53 @@ def macro(counts):
     return float(np.mean(200 * tp / (2 * tp + fp + fn))) if len(tp) else 0.0
 
 
-class Extractor(EpisodeReader):
+class Extractor:
     @torch.inference_mode()
-    def __init__(
-        self,
-        net,
-        tok,
-        bert,
-        raw,
-        defs,
-        catalog,
-        fields,
-        run,
-        shared,
-        k,
-        types=False,
-        calibrating=False,
-        config=None,
-    ):
-        if k == 3 and not calibrating:
-            config = config or ThreeDoc()
-            task = read(run / "task.json")
-            if task["shots"] != k:
-                raise ValueError("Checkpoint support size differs from requested task")
-            self.identity, calibration = calibration_location(
-                run, task, checksum(run / "model.pt"), config
-            )
-            run = calibration.parent
-            verify(calibration, self.identity, run)
-            config.apply(net)
-        self.raw = raw
-        self.lookup = {r: i for i, r in enumerate(fields)}
-        self.shots = k
-        public = [{key: d[key] for key in ("sents", "vertexSet")} for d in raw]
-        self.dec = Decoder(raw, read(shared / "shape-prior.json")["log_ratio"])
+    def __init__(self, net, tok, bert, raw, catalog, fields, bank, shared,
+                 matching, ablation, path_weight, precision):
+        matching.apply(net)
         self.margins = Margins(net, tok, raw, catalog, fields)
-        device = next(net.parameters()).device
-        pairs = [p.astype(np.float16) for p in extract(net, tok, public)]
-        detector = PredicateScores(raw, pairs, run, device)
-        self.type_rule = RoleThreshold(raw) if types else None
-        embeddings = embed(catalog, fields, tok, bert)
-        with np.load(shared / "source-definitions.npz") as store:
-            source_fields = store["fields"].tolist()
-            source = store["defs"]
-        if detector.names != source_fields:
-            raise ValueError("Source predicate order mismatch")
-        center = source.mean(0)
-        neighbors = np.argsort(
-            -(normalize(embeddings - center) @ normalize(source - center).T),
-            axis=1,
-            kind="stable",
-        )[:, :5]
-        self.dic = Dictionary(detector, raw, neighbors, fields)
-        if calibrating:
-            return
-        if k == 3:
-            with np.load(calibration / "calibration.npz") as bank:
-                shifts = offsets(
-                    bank["fields"].tolist(),
-                    bank["bank"],
-                    bank["curves"],
-                    fields,
-                    embeddings,
-                    config.k_cal,
-                )
-            with np.load(run / "source-edge.npz") as bank:
-                paths = path_reader(raw, pairs, bank, device)
-            self.recovery = Recovery(
-                raw,
-                pairs,
-                paths,
-                shifts,
-                read(calibration / "continuation-head.json")["heads"]["anchor"],
-            )
-            self.single = lru_cache(maxsize=512)(self._single)
-        else:
-            self.boundary = read(run / "boundary.json")["parameters"]
-            self.article = ArticleEvidence(raw, fields, defs, tok, bert, device, shared)
-            self.article_rule = read(run / "article-rule.json")
-
-    def _single(self, d, q, rs):
-        margin = self.margins.read(((d,), q, rs, (rs,)))
-        return self.recovery.single(self.dec, (d,), q, rs, margin)
-
-    def single_base(self, row, measurement=None):
-        base = improve(self, row, self.boundary, measurement)[1]
-        s, q, rs, shown = row
-        return self.dic.decode(base, q, rs, s, shown, active_only=True)
+        descriptions = embed(catalog, fields, tok, bert)
+        with np.load(bank / "calibration.npz") as data:
+            self.cutoffs = offsets(data["fields"].tolist(), data["bank"], data["curves"],
+                                   fields, descriptions, matching.k_cal)
+        self.path_weight = path_weight
+        self.paths = self.structure = self.dictionary = None
+        if ablation.structure:
+            prior = read(shared / "shape-prior.json")["log_ratio"]
+            self.structure = Decoder(raw, prior)
+        if ablation.path or ablation.predicate:
+            pairs = [x.astype(np.float16) for x in extract(net, tok, raw)]
+            device = next(net.parameters()).device
+            if ablation.path:
+                with np.load(bank.parent / "source-edge.npz") as projection:
+                    self.paths = path_reader(raw, pairs, projection, device)
+            if ablation.predicate:
+                detector = PredicateScores(raw, pairs, bank.parent, device)
+                with np.load(shared / "source-definitions.npz") as source:
+                    if source["fields"].tolist() != detector.names:
+                        raise ValueError("Source predicate order mismatch")
+                    vectors = source["defs"]
+                center = vectors.mean(0)
+                similarity = normalize(descriptions - center) @ normalize(vectors - center).T
+                neighbors = np.argsort(-similarity, axis=1, kind="stable")[:, :5]
+                self.dictionary = Dictionary(detector, raw, neighbors, fields, precision)
 
     @torch.inference_mode()
     def predict(self, row):
-        s, q, rs, shown = row
-        if len(s) != self.shots:
-            raise ValueError("Episode support size differs from trained task")
-        if len(s) == 1:
-            measurement = self.margins.read(row, True)
-            z = measurement[0]
-            out = self.article.apply(
-                row, self.single_base(row, measurement), z, self.dic, self.article_rule
-            )
-        else:
-            z = self.margins.read(row)
-            votes = (self.single(d, q, rr) for d, rr in zip(s, shown, strict=True))
-            joint = self.recovery.decision(self.dec, s, q, rs, shown, z, votes)
-            out = self.dic.decode(joint, q, rs, s, shown)
-        if self.type_rule is not None:
-            out = self.type_rule.apply(row, out, z)
-        return out
+        support, query, relations, shown = row
+        if query in support:
+            raise ValueError("Query document also used as support")
+        native = self.margins.read(row)
+        score = native - np.array([self.cutoffs[r] for r in relations])
+        if self.paths is not None:
+            score += self.path_weight * self.paths.score(*row)
+        output = (score > 0) & top_two(native)
+        if self.structure is not None:
+            output = self.structure.apply(*row, output, score)
+        if self.dictionary is not None:
+            output = self.dictionary.decode(output, query, relations, support, shown)
+        return output
 
 
 def load_model(run, bert, device):
@@ -176,19 +111,41 @@ def load_model(run, bert, device):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    for name in ("data", "run", "shared"):
+    for name in ("data", "run"):
         p.add_argument("--" + name, required=True, type=Path)
+    p.add_argument("--shared", type=Path, help="Source assets (default: RUN/shared)")
     p.add_argument("--bert", default="bert-base-cased")
     p.add_argument("--device", default="cuda")
     p.add_argument("--output", type=Path, help="Write decoded triples as JSON lines")
     p.add_argument("--metrics", type=Path, help="Save official relation counts and run identity")
-    ThreeDoc.arguments(p)
+    p.add_argument("--shots", type=int, choices=(1, 3), default=3)
+    p.add_argument("--domain", choices=("indomain", "crossdomain"), default="indomain")
+    p.add_argument("--path-weight", type=float, help="P (ReFREDo 0.5, FREDo 1.125)")
+    p.add_argument("--precision", type=Fraction, default=Fraction(2, 3), help="B, e.g. 2/3")
+    Matching.arguments(p)
+    Ablation.arguments(p)
     args = p.parse_args()
+    shared = args.shared or args.run / "shared"
     torch.set_float32_matmul_precision("highest")
     net, tok, meta = load_model(args.run, args.bert, args.device)
-    b, d, k = meta["benchmark"], meta["domain"], meta["shots"]
-    config = ThreeDoc.from_args(args, k)
-    if read(args.shared / "benchmark.json")["benchmark"] != b:
+    b, d, k = meta["benchmark"], args.domain, args.shots
+    if (meta["domain"], meta["shots"]) != ("indomain", 3):
+        raise ValueError("This decoder requires the shared three-document source checkpoint")
+    config = Matching.from_args(args)
+    ablation = Ablation.from_args(args)
+    supervised = meta.get("source_supervision")
+    if supervised is None:
+        training = args.run / "training.json"
+        if training.exists():
+            supervised = {"T": True, "C": False}.get(read(training).get("choice"))
+    if supervised != ablation.source_supervision:
+        raise ValueError("Choose the checkpoint trained with the requested source supervision")
+    weight = args.path_weight if args.path_weight is not None else {"fredo": 1.125, "refredo": 0.5}[b]
+    if not math.isfinite(weight) or weight < 0 or not 0 <= args.precision <= 1:
+        p.error("P must be finite and nonnegative and B must be between 0 and 1")
+    identity, bank = calibration_location(args.run, meta, checksum(args.run / "model.pt"), config)
+    verify(bank, identity, bank.parent)
+    if read(shared / "benchmark.json")["benchmark"] != b:
         raise ValueError(
             "Shared assets and trained task belong to different benchmarks"
         )
@@ -210,22 +167,9 @@ def main():
     panel_path = args.data / "dataset" / f"test_{corpus}_{k}_doc_indices.json"
     panel = read(panel_path)
     fields = sorted({r for ep in panel for r in ep["labeled_relations"]})
-    model = Extractor(
-        net,
-        tok,
-        args.bert,
-        raw,
-        read(defs),
-        parse_relations(defs, tok),
-        fields,
-        args.run,
-        args.shared,
-        k,
-        b == "fredo" and d == "indomain",
-        config=config,
-    )
+    model = Extractor(net, tok, args.bert, raw, parse_relations(defs, tok, fields), fields,
+                      bank, shared, config, ablation, weight, args.precision)
     counts = {r: np.zeros(3, dtype=np.int64) for r in fields}
-    from contextlib import nullcontext
 
     output = args.output.open("x") if args.output else nullcontext()
     n = 0
@@ -252,9 +196,10 @@ def main():
                         json.dumps(dict(episode=i, query=q, triples=triples)) + "\n"
                     )
                 n += 1
-    identity = model.identity if k == 3 else {**meta, "checkpoint": checksum(args.run / "model.pt")}
     metrics = dict(
-        **identity,
+        checkpoint=identity["checkpoint"], benchmark=b, domain=d, shots=k, seed=meta["seed"],
+        matching=asdict(config), ablation=asdict(ablation),
+        path_weight=weight, precision=str(args.precision),
         panel_sha256=checksum(panel_path),
         queries=n,
         macro_f1=macro(counts),

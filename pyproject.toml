@@ -19,4 +19,4 @@ packages = ["cave"]
 license-files = ["RAPL-LICENSE"]
 
 [tool.setuptools.package-data]
-cave = ["recipes/*.json.gz"]
+cave = ["recipes/*.json.gz", "ablations.json"]

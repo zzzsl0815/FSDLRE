@@ -1,12 +1,10 @@
 from functools import lru_cache
 
-import numpy as np
 import torch
 from torch.nn.utils.rnn import pad_sequence
 
 from .backbone import Document
 from .data import parse_document
-from .structure import admit, top_two
 
 
 class Margins:
@@ -73,111 +71,10 @@ class Margins:
             self.net.background_contrast.prepare([d.pairs for d in docs], labels),
         )
 
-    def read(self, row, details=False):
+    def read(self, row):
         s, q, rs, shown = row
         nota, proto, state = self.support(s, rs, shown)
         pq = self.document(q).pairs
         slots = pq @ nota.T
         c = self.net.background_contrast.score(state, pq)
-        z = (pq @ proto.T + c - slots.max(1, keepdim=True).values).cpu().numpy()
-        if not details:
-            return z
-        v = slots.cpu().numpy()
-        top = np.partition(v, -2, axis=1)[:, -2:]
-        return z, (
-            top[:, 1] - top[:, 0],
-            top[:, 1] - np.median(v, axis=1),
-            c.cpu().numpy(),
-        )
-
-
-class EpisodeReader:
-    def candidates(self, row, measurement=None):
-        s, q, rs, shown = row
-        z, parts = self.margins.read(row, True) if measurement is None else measurement
-        base = self.dec.predict(s, q, rs, shown, z)[1]
-        shifted = z + 5.0
-        borderline = (
-            (z <= 0)
-            & (shifted > 0)
-            & top_two(shifted)
-            & ~base
-            & (base.sum(1) < 2)[:, None]
-        )
-        # Phrase completion can add only to an empty native relation column.
-        # The boundary verifier considers only entries already in the shifted native mask.
-        borderline = self.dec.rules.scope.apply(
-            borderline, self.raw[q]["vertexSet"], rs, self.dec.locality(s, rs)
-        )
-        e, j = np.where(borderline)
-        if not len(e):
-            return base, e, j, np.empty((0, 12), np.float32)
-        gap, spread, contrast = parts
-        n = len(self.raw[q]["vertexSet"])
-        h, t = np.where(~np.eye(n, dtype=bool))
-        rev = t * (n - 1) + h - (h > t)
-        rank = np.argsort(np.argsort(-z, axis=0, kind="stable"), axis=0, kind="stable")
-        count = np.zeros(len(rs))
-        quality = np.zeros(len(rs))
-        evidence = np.zeros(len(e))
-        for col in np.unique(j):
-            r = rs[col]
-            donors = tuple(d for d, ann in zip(s, shown, strict=True) if r in ann)
-            count[col] = sum(
-                f["r"] == r and f["h"] != f["t"]
-                for d in donors
-                for f in self.raw[d]["labels"]
-            )
-            pred, cut, fit, _ = self.dic.choose(donors, r)
-            if fit >= 0:
-                ix = j == col
-                quality[col] = fit
-                evidence[ix] = np.clip(
-                    self.dic.detector.val[q][e[ix], pred] - cut, -8.0, 8.0
-                )
-        m = z[e, j]
-        x = np.column_stack(
-            (
-                m,
-                gap[e],
-                spread[e],
-                contrast[e, j],
-                m - z.max(0)[j],
-                m - np.median(z, axis=0)[j],
-                np.log1p(rank[e, j]),
-                m - z[rev[e], j],
-                np.full(len(e), np.log(len(z))),
-                np.log1p(count[j]),
-                quality[j],
-                evidence,
-            )
-        ).astype(np.float32)
-        assert np.isfinite(x).all() and np.all(base.sum(1) <= 2)
-        return base, e, j, x
-
-
-def per_edge_order(data, scores):
-    row, edge = data["row"], data["edge"]
-    order = np.lexsort((data["field"], -scores, edge, row))
-    new = np.r_[True, (np.diff(row[order]) != 0) | (np.diff(edge[order]) != 0)]
-    start = np.maximum.accumulate(np.where(new, np.arange(len(order)), 0))
-    return order[np.arange(len(order)) - start < data["capacity"][order]]
-
-
-def boundary_scores(features, params):
-    beta = np.asarray(params["beta"])
-    return (features - params["mu"]) / params["sd"] @ beta[:-1] + beta[-1]
-
-
-def improve(reader, row, params, measurement=None):
-    base, e, j, x = reader.candidates(row, measurement)
-    final = base.copy()
-    if len(e) and params["verifier"] is not None:
-        score = boundary_scores(x, params)
-        offers = (
-            (-score[i], reader.lookup[row[2][j[i]]], e[i], j[i])
-            for i in np.flatnonzero(score >= params["verifier"])
-        )
-        admit(final, offers)
-    assert (final | base == final).all() and (final.sum(1) <= 2).all()
-    return base, final
+        return (pq @ proto.T + c - slots.max(1, keepdim=True).values).cpu().numpy()

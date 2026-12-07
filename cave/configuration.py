@@ -1,14 +1,15 @@
-"""Source-fitted calibration identity for three-document extraction."""
+"""Model options and checkpoint-bound source calibration."""
 
 import hashlib
 import json
 import math
 from dataclasses import asdict, dataclass, fields
+from pathlib import Path
 
 
 @dataclass(frozen=True)
-class ThreeDoc:
-    tau: float = 0.05
+class Matching:
+    tau: float = 0.04
     c: float = 3.0
     smoothing: float = 0.25
     k_cal: int = 5
@@ -23,28 +24,50 @@ class ThreeDoc:
 
     @staticmethod
     def arguments(parser):
-        group = parser.add_argument_group("3-Doc calibration and prediction")
+        group = parser.add_argument_group("Source calibration and prediction")
         group.add_argument("--tau", type=float, help="Matching kernel temperature")
         group.add_argument("--c", type=float, help="Role shrinkage coefficient")
         group.add_argument("--smoothing", "--lambda", type=float, help="Background smoothing weight")
         group.add_argument("--k-cal", type=int, help="Source neighbors for relation thresholds")
 
     @classmethod
-    def from_args(cls, args, shots):
+    def from_args(cls, args):
         supplied = {
             field.name: getattr(args, field.name)
             for field in fields(cls)
             if getattr(args, field.name) is not None
         }
-        if shots == 1 and supplied:
-            raise ValueError("These calibration options apply to 3-Doc tasks")
-        return cls(**supplied) if shots == 3 else None
+        return cls(**supplied)
 
     def apply(self, model):
         head = model.background_contrast
         head.kernel.temperature = self.tau
         head.shrinkage = self.c
         head.smoothing = self.smoothing
+
+
+@dataclass(frozen=True)
+class Ablation:
+    path: bool = True
+    structure: bool = True
+    predicate: bool = True
+    source_supervision: bool = True
+
+    def __post_init__(self):
+        if any(type(value) is not bool for value in asdict(self).values()):
+            raise ValueError("Ablation switches must be JSON booleans")
+
+    @staticmethod
+    def arguments(parser):
+        parser.add_argument("--config", type=Path, default=Path(__file__).with_name("ablations.json"))
+        parser.add_argument("--variant", default="full", help="Named ablation in --config")
+
+    @classmethod
+    def from_args(cls, args):
+        variants = json.loads(args.config.read_bytes())
+        if args.variant not in variants:
+            raise ValueError(f"Unknown ablation {args.variant!r} in {args.config}")
+        return cls(**variants[args.variant])
 
 
 def checksum(path):
@@ -64,7 +87,7 @@ def calibration_location(run, task, checkpoint, config):
 
 
 def receipt(folder, identity, assets):
-    files = {name: checksum(folder / name) for name in ("calibration.npz", "continuation-head.json")}
+    files = {"calibration.npz": checksum(folder / "calibration.npz")}
     predicates = {
         name: checksum(assets / name)
         for name in ("predicate-best.json", "predicate-best.npz", "source-edge.npz")
@@ -74,5 +97,8 @@ def receipt(folder, identity, assets):
 
 def verify(folder, identity, assets):
     path = folder / "manifest.json"
-    if not path.is_file() or json.loads(path.read_bytes()) != receipt(folder, identity, assets):
-        raise ValueError(f"Missing or mismatched source calibration in {folder}")
+    stored = json.loads(path.read_bytes())
+    expected = receipt(folder, identity, assets)
+    if (stored["identity"] != identity or stored["assets"] != expected["assets"]
+            or stored["files"]["calibration.npz"] != expected["files"]["calibration.npz"]):
+        raise ValueError(f"Mismatched source calibration in {folder}")

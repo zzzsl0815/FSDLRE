@@ -346,6 +346,8 @@ class CAVE(nn.Module):
         relation_masks,
         relation_map,
         num_classes=1,
+        *,
+        return_queries=False,
     ):
         batch, k = exemplar_input_ids.shape[:2]
         nq = query_input_ids.size(1)
@@ -433,4 +435,4 @@ class CAVE(nn.Module):
             loss = loss + self.lamda * torch.where(
                 con.detach() > 0, con * scale, con * 0
             )
-        return None, loss / batch
+        return (queries if return_queries else None), loss / batch
