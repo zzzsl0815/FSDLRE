@@ -138,7 +138,7 @@ def main():
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
-    net = CAVE(args.bert, tok, args.domain).to(device)
+    net = CAVE(args.bert, tok).to(device)
     base = [
         p for n, p in net.named_parameters() if not n.startswith("background_contrast.")
     ]

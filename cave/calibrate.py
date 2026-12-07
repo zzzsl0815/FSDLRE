@@ -66,8 +66,6 @@ def main():
     net, tok, meta = load_model(args.run, args.bert, "cuda")
     net.requires_grad_(False)
     b = meta["benchmark"]
-    if (meta["domain"], meta["shots"]) != ("indomain", 3):
-        raise ValueError("Expected a three-document source checkpoint")
     config = Matching.from_args(args)
     recipe = json.loads(
         gzip.decompress(

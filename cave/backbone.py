@@ -164,8 +164,10 @@ def positive_labels(annotations, classes, n, device):
 
 
 class CAVE(nn.Module):
-    def __init__(self, bert, tokenizer, domain):
+    def __init__(self, bert, tokenizer, domain="indomain"):
         super().__init__()
+        if domain != "indomain":
+            raise ValueError("The shared encoder is trained on the source domain")
 
         def backbone():
             return AutoModel.from_pretrained(
@@ -179,22 +181,16 @@ class CAVE(nn.Module):
             raise ValueError("The paper model uses a 768-dimensional BERT encoder")
         self.cls_token_id = tokenizer.cls_token_id
         self.sep_token_id = tokenizer.sep_token_id
-        self.k_percentage, self.base_nota_num, self.nota_rectification_factor = {
-            "indomain": (15, 15, 0.10),
-            "crossdomain": (10, 20, 0.05),
-        }[domain]
+        self.k_percentage = 15
+        self.base_nota_num = 15
+        self.nota_rectification_factor = 0.10
         self.head_extractor = nn.Linear(2 * width, width)
         self.tail_extractor = nn.Linear(2 * width, width)
         self.relation_to_context_attention = nn.MultiheadAttention(
             width, 1, batch_first=True
         )
-        self.nota_embeddings = nn.Parameter(torch.empty(15, 2 * width))
+        self.nota_embeddings = nn.Parameter(torch.empty(self.base_nota_num, 2 * width))
         nn.init.uniform_(self.nota_embeddings, -1, 1)
-        # The cross-domain configuration expands the NOTA bank before its first episode.
-        if self.base_nota_num != 15:
-            self.nota_embeddings = nn.Parameter(
-                torch.zeros(self.base_nota_num, 2 * width)
-            )
         self.loss_fnt = ClsLoss()
         self.loss_sup = RelWeightConLoss(temperature=0.4)
         self.lamda = 0.1

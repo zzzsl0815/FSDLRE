@@ -101,8 +101,10 @@ class Extractor:
 
 def load_model(run, bert, device):
     meta = read(run / "task.json")
+    if (meta["domain"], meta["shots"]) != ("indomain", 3):
+        raise ValueError("Expected a shared three-document source checkpoint")
     tok = AutoTokenizer.from_pretrained(bert)
-    net = CAVE(bert, tok, meta["domain"]).to(device)
+    net = CAVE(bert, tok).to(device)
     net.load_state_dict(
         torch.load(run / "model.pt", map_location="cpu", weights_only=True, mmap=True)
     )
@@ -129,8 +131,6 @@ def main():
     torch.set_float32_matmul_precision("highest")
     net, tok, meta = load_model(args.run, args.bert, args.device)
     b, d, k = meta["benchmark"], args.domain, args.shots
-    if (meta["domain"], meta["shots"]) != ("indomain", 3):
-        raise ValueError("This decoder requires the shared three-document source checkpoint")
     config = Matching.from_args(args)
     ablation = Ablation.from_args(args)
     supervised = meta.get("source_supervision")

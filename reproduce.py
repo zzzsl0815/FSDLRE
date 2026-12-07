@@ -1,0 +1,80 @@
+"""Reproduce the five-seed main experiments and the paired ReFREDo ablations."""
+
+import argparse
+import os
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+
+def run(module, *arguments):
+    subprocess.run([sys.executable, "-m", "cave." + module, *map(str, arguments)], check=True)
+
+
+def reproduce(args, benchmark, seed):
+    seed_dir = args.output / benchmark / f"s{seed}"
+    seed_dir.mkdir(parents=True, exist_ok=True)
+    common = ("--data", args.data, "--bert", args.bert)
+    conditions = {"full": ("full",)}
+    if benchmark == "refredo":
+        conditions = {
+            "full": ("full", "without_P", "without_S", "without_B"),
+            "without_A": ("without_A",),
+        }
+    for training_variant, variants in conditions.items():
+        checkpoint = seed_dir / training_variant
+        if args.stage in ("all", "train"):
+            if checkpoint.exists():
+                raise FileExistsError(f"{checkpoint} exists; select the calibrate or evaluate stage to reuse it")
+            with TemporaryDirectory(dir=seed_dir) as tmp:
+                fitted = Path(tmp) / "fit"
+                run("train", *common, "--run", fitted, "--benchmark", benchmark,
+                    "--seed", seed, "--variant", training_variant)
+                fitted.rename(checkpoint)
+        if args.stage in ("all", "calibrate"):
+            run("calibrate", *common, "--run", checkpoint)
+        if args.stage in ("all", "evaluate"):
+            metrics = checkpoint / "metrics"
+            metrics.mkdir(exist_ok=True)
+            for variant in variants:
+                for domain in ("indomain", "crossdomain"):
+                    for shots in (1, 3):
+                        filename = f"{variant}-{domain}-{shots}.json"
+                        with TemporaryDirectory(dir=metrics) as tmp:
+                            result = Path(tmp) / filename
+                            run("predict", *common, "--run", checkpoint, "--domain", domain,
+                                "--shots", shots, "--variant", variant, "--metrics", result)
+                            result.replace(metrics / filename)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data", type=Path, required=True, help="RAPL checkout with dataset/ and meta/")
+    parser.add_argument("--output", type=Path, required=True, help="Experiment directory on the data disk")
+    parser.add_argument("--bert", default="bert-base-cased", help="Pretrained BERT path or model identifier")
+    parser.add_argument("--benchmark", choices=("refredo", "fredo"), help="Default: both benchmarks")
+    parser.add_argument("--seeds", type=int, nargs="+", default=[42, 101, 137, 681, 366])
+    parser.add_argument("--stage", choices=("all", "train", "calibrate", "evaluate"), default="all")
+    args = parser.parse_args()
+    args.data = args.data.resolve()
+    args.output = args.output.resolve()
+    if Path(args.bert).exists():
+        args.bert = str(Path(args.bert).resolve())
+    os.chdir(Path(__file__).resolve().parent)
+    cache = args.output / "cache"
+    temp = args.output / "tmp"
+    temp.mkdir(parents=True, exist_ok=True)
+    os.environ.update(
+        PYTHONHASHSEED="0", OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="2", MKL_NUM_THREADS="2",
+        CUBLAS_WORKSPACE_CONFIG=":4096:8", TOKENIZERS_PARALLELISM="false", TMPDIR=str(temp),
+    )
+    os.environ.setdefault("HF_HOME", str(cache / "huggingface"))
+    os.environ.setdefault("CUDA_CACHE_PATH", str(cache / "cuda"))
+    for benchmark in ((args.benchmark,) if args.benchmark else ("refredo", "fredo")):
+        for seed in args.seeds:
+            reproduce(args, benchmark, seed)
+
+
+if __name__ == "__main__":
+    main()

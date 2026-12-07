@@ -214,6 +214,8 @@ def source_docs(root, benchmark, split):
 
 
 def schedule(docs, k, count, seed, training):
+    if k != 3:
+        raise ValueError("Source episodes require three support documents")
     rng = random.Random(seed)
     donors = {}
     labels = []
@@ -242,7 +244,7 @@ def schedule(docs, k, count, seed, training):
         s = row["support"]
         r = row.pop("anchor")
         pool = [i for i in valid if i not in s]
-        q = rng.sample(pool, 3 if k == 1 else 1)
+        q = rng.sample(pool, 1)
         if not any(i in donors[r] for i in q):
             q[0] = rng.choice([i for i in donors[r] if i not in s])
         row["query"] = q
