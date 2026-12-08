@@ -1,7 +1,10 @@
 {
   "full": {},
-  "without_P": {"path": false},
-  "without_S": {"structure": false},
+  "without_threshold": {"source_threshold": false},
+  "without_A": {"source_supervision": false},
+  "without_PS": {"document_structure": false},
   "without_B": {"predicate": false},
-  "without_A": {"source_supervision": false}
+  "threshold_A": {"document_structure": false, "predicate": false},
+  "threshold_only": {"source_supervision": false, "document_structure": false, "predicate": false},
+  "matching_only": {"source_threshold": false, "source_supervision": false, "document_structure": false, "predicate": false}
 }

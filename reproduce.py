@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from cave.configuration import DEFAULT_ABLATIONS, Ablation
+
 
 def run(module, *arguments):
     subprocess.run([sys.executable, "-m", "cave." + module, *map(str, arguments)], check=True)
@@ -16,12 +18,14 @@ def reproduce(args, benchmark, seed):
     seed_dir = args.output / benchmark / f"s{seed}"
     seed_dir.mkdir(parents=True, exist_ok=True)
     common = ("--data", args.data, "--bert", args.bert)
-    conditions = {"full": ("full",)}
-    if benchmark == "refredo":
-        conditions = {
-            "full": ("full", "without_P", "without_S", "without_B"),
-            "without_A": ("without_A",),
-        }
+    configured = Ablation.load_variants(args.config)
+    selected = (args.variants or configured) if benchmark == "refredo" else ("full",)
+    conditions = {}
+    for name in selected:
+        if name not in configured or Path(name).name != name or name in ("", ".", ".."):
+            raise ValueError(f"Invalid variant {name!r} in {args.config}")
+        training_variant = "full" if configured[name].source_supervision else "without_A"
+        conditions.setdefault(training_variant, []).append(name)
     for training_variant, variants in conditions.items():
         checkpoint = seed_dir / training_variant
         if args.stage in ("all", "train"):
@@ -30,9 +34,9 @@ def reproduce(args, benchmark, seed):
             with TemporaryDirectory(dir=seed_dir) as tmp:
                 fitted = Path(tmp) / "fit"
                 run("train", *common, "--run", fitted, "--benchmark", benchmark,
-                    "--seed", seed, "--variant", training_variant)
+                    "--seed", seed, "--config", args.config, "--variant", variants[0])
                 fitted.rename(checkpoint)
-        if args.stage in ("all", "calibrate"):
+        if args.stage in ("all", "calibrate") and any(configured[v].uses_source_assets for v in variants):
             run("calibrate", *common, "--run", checkpoint)
         if args.stage in ("all", "evaluate"):
             metrics = checkpoint / "metrics"
@@ -44,7 +48,7 @@ def reproduce(args, benchmark, seed):
                         with TemporaryDirectory(dir=metrics) as tmp:
                             result = Path(tmp) / filename
                             run("predict", *common, "--run", checkpoint, "--domain", domain,
-                                "--shots", shots, "--variant", variant, "--metrics", result)
+                                "--shots", shots, "--config", args.config, "--variant", variant, "--metrics", result)
                             result.replace(metrics / filename)
 
 
@@ -56,9 +60,12 @@ def main():
     parser.add_argument("--benchmark", choices=("refredo", "fredo"), help="Default: both benchmarks")
     parser.add_argument("--seeds", type=int, nargs="+", default=[42, 101, 137, 681, 366])
     parser.add_argument("--stage", choices=("all", "train", "calibrate", "evaluate"), default="all")
+    parser.add_argument("--config", type=Path, default=DEFAULT_ABLATIONS, help="Named ablation settings")
+    parser.add_argument("--variants", nargs="+", help="ReFREDo variants (default: all configured variants)")
     args = parser.parse_args()
     args.data = args.data.resolve()
     args.output = args.output.resolve()
+    args.config = args.config.resolve()
     if Path(args.bert).exists():
         args.bert = str(Path(args.bert).resolve())
     os.chdir(Path(__file__).resolve().parent)

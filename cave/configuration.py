@@ -6,6 +6,8 @@ import math
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
+DEFAULT_ABLATIONS = Path(__file__).with_name("ablations.json")
+
 
 @dataclass(frozen=True)
 class Matching:
@@ -48,26 +50,34 @@ class Matching:
 
 @dataclass(frozen=True)
 class Ablation:
-    path: bool = True
-    structure: bool = True
-    predicate: bool = True
+    source_threshold: bool = True
     source_supervision: bool = True
+    document_structure: bool = True
+    predicate: bool = True
 
     def __post_init__(self):
         if any(type(value) is not bool for value in asdict(self).values()):
             raise ValueError("Ablation switches must be JSON booleans")
 
+    @property
+    def uses_source_assets(self):
+        return self.source_threshold or self.document_structure or self.predicate
+
     @staticmethod
     def arguments(parser):
-        parser.add_argument("--config", type=Path, default=Path(__file__).with_name("ablations.json"))
+        parser.add_argument("--config", type=Path, default=DEFAULT_ABLATIONS)
         parser.add_argument("--variant", default="full", help="Named ablation in --config")
 
     @classmethod
+    def load_variants(cls, path):
+        return {name: cls(**options) for name, options in json.loads(path.read_bytes()).items()}
+
+    @classmethod
     def from_args(cls, args):
-        variants = json.loads(args.config.read_bytes())
+        variants = cls.load_variants(args.config)
         if args.variant not in variants:
             raise ValueError(f"Unknown ablation {args.variant!r} in {args.config}")
-        return cls(**variants[args.variant])
+        return variants[args.variant]
 
 
 def checksum(path):
@@ -86,19 +96,28 @@ def calibration_location(run, task, checkpoint, config):
     return identity, run / identity["decoder"] / checkpoint / setting
 
 
-def receipt(folder, identity, assets):
-    files = {"calibration.npz": checksum(folder / "calibration.npz")}
-    predicates = {
-        name: checksum(assets / name)
-        for name in ("predicate-best.json", "predicate-best.npz", "source-edge.npz")
+def receipt(folder, identity, assets, ablation=Ablation()):
+    files = {"calibration.npz": checksum(folder / "calibration.npz")} if ablation.source_threshold else {}
+    names = []
+    if ablation.document_structure or ablation.predicate:
+        names.append("source-edge.npz")
+    if ablation.predicate:
+        names.extend(("predicate-best.json", "predicate-best.npz"))
+    return {
+        "identity": identity,
+        "files": files,
+        "assets": {name: checksum(assets / name) for name in names},
     }
-    return {"identity": identity, "files": files, "assets": predicates}
 
 
-def verify(folder, identity, assets):
+def verify(folder, identity, assets, ablation=Ablation()):
+    if not ablation.uses_source_assets:
+        return
     path = folder / "manifest.json"
     stored = json.loads(path.read_bytes())
-    expected = receipt(folder, identity, assets)
-    if (stored["identity"] != identity or stored["assets"] != expected["assets"]
-            or stored["files"]["calibration.npz"] != expected["files"]["calibration.npz"]):
+    expected = receipt(folder, identity, assets, ablation)
+    if stored["identity"] != identity or any(
+        stored[group].get(name) != value
+        for group in ("files", "assets") for name, value in expected[group].items()
+    ):
         raise ValueError(f"Mismatched source calibration in {folder}")

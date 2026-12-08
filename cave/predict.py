@@ -56,21 +56,23 @@ class Extractor:
                  matching, ablation, path_weight, precision):
         matching.apply(net)
         self.margins = Margins(net, tok, raw, catalog, fields)
-        descriptions = embed(catalog, fields, tok, bert)
-        with np.load(bank / "calibration.npz") as data:
-            self.cutoffs = offsets(data["fields"].tolist(), data["bank"], data["curves"],
-                                   fields, descriptions, matching.k_cal)
+        self.cutoffs = dict.fromkeys(fields, 0.0)
+        if ablation.source_threshold or ablation.predicate:
+            descriptions = embed(catalog, fields, tok, bert)
+        if ablation.source_threshold:
+            with np.load(bank / "calibration.npz") as data:
+                self.cutoffs = offsets(data["fields"].tolist(), data["bank"], data["curves"],
+                                       fields, descriptions, matching.k_cal)
         self.path_weight = path_weight
         self.paths = self.structure = self.dictionary = None
-        if ablation.structure:
-            prior = read(shared / "shape-prior.json")["log_ratio"]
-            self.structure = Decoder(raw, prior)
-        if ablation.path or ablation.predicate:
+        if ablation.document_structure or ablation.predicate:
             pairs = [x.astype(np.float16) for x in extract(net, tok, raw)]
             device = next(net.parameters()).device
-            if ablation.path:
+            if ablation.document_structure:
                 with np.load(bank.parent / "source-edge.npz") as projection:
                     self.paths = path_reader(raw, pairs, projection, device)
+                prior = read(shared / "shape-prior.json")["log_ratio"]
+                self.structure = Decoder(raw, prior)
             if ablation.predicate:
                 detector = PredicateScores(raw, pairs, bank.parent, device)
                 with np.load(shared / "source-definitions.npz") as source:
@@ -144,8 +146,8 @@ def main():
     if not math.isfinite(weight) or weight < 0 or not 0 <= args.precision <= 1:
         p.error("P must be finite and nonnegative and B must be between 0 and 1")
     identity, bank = calibration_location(args.run, meta, checksum(args.run / "model.pt"), config)
-    verify(bank, identity, bank.parent)
-    if read(shared / "benchmark.json")["benchmark"] != b:
+    verify(bank, identity, bank.parent, ablation)
+    if (ablation.document_structure or ablation.predicate) and read(shared / "benchmark.json")["benchmark"] != b:
         raise ValueError(
             "Shared assets and trained task belong to different benchmarks"
         )
