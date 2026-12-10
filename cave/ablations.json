@@ -1,6 +1,5 @@
 {
   "full": {},
-  "without_threshold": {"source_threshold": false},
   "without_A": {"source_supervision": false},
   "without_PS": {"document_structure": false},
   "without_B": {"predicate": false},

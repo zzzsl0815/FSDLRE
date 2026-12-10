@@ -1,4 +1,4 @@
-"""Evaluate a shared CAVE checkpoint on an official one- or three-document index."""
+"""Evaluate a shared source-trained checkpoint on an official one- or three-document index."""
 
 import argparse
 import json
@@ -117,7 +117,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("data", "run"):
         p.add_argument("--" + name, required=True, type=Path)
-    p.add_argument("--shared", type=Path, help="Source assets (default: RUN/shared)")
+    p.add_argument("--assets-dir", type=Path, help="Calibration directory (default: RUN)")
+    p.add_argument("--shared", type=Path, help="Shared source assets (default: ASSETS_DIR/shared)")
     p.add_argument("--bert", default="bert-base-cased")
     p.add_argument("--device", default="cuda")
     p.add_argument("--output", type=Path, help="Write decoded triples as JSON lines")
@@ -129,7 +130,8 @@ def main():
     Matching.arguments(p)
     Ablation.arguments(p)
     args = p.parse_args()
-    shared = args.shared or args.run / "shared"
+    assets_dir = args.assets_dir or args.run
+    shared = args.shared or assets_dir / "shared"
     torch.set_float32_matmul_precision("highest")
     net, tok, meta = load_model(args.run, args.bert, args.device)
     b, d, k = meta["benchmark"], args.domain, args.shots
@@ -145,7 +147,7 @@ def main():
     weight = args.path_weight if args.path_weight is not None else {"fredo": 1.125, "refredo": 0.5}[b]
     if not math.isfinite(weight) or weight < 0 or not 0 <= args.precision <= 1:
         p.error("P must be finite and nonnegative and B must be between 0 and 1")
-    identity, bank = calibration_location(args.run, meta, checksum(args.run / "model.pt"), config)
+    identity, bank = calibration_location(assets_dir, meta, checksum(args.run / "model.pt"), config)
     verify(bank, identity, bank.parent, ablation)
     if (ablation.document_structure or ablation.predicate) and read(shared / "benchmark.json")["benchmark"] != b:
         raise ValueError(

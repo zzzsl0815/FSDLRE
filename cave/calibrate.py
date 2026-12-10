@@ -55,11 +55,13 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("data", "run"):
         p.add_argument("--" + name, type=Path, required=True)
-    p.add_argument("--shared", type=Path, help="Source assets (default: RUN/shared)")
+    p.add_argument("--assets-dir", type=Path, help="Calibration directory (default: RUN)")
+    p.add_argument("--shared", type=Path, help="Shared source assets (default: ASSETS_DIR/shared)")
     p.add_argument("--bert", default="bert-base-cased")
     Matching.arguments(p)
     args = p.parse_args()
-    shared = args.shared or args.run / "shared"
+    assets_dir = args.assets_dir or args.run
+    shared = args.shared or assets_dir / "shared"
     torch.manual_seed(42)
     torch.set_num_threads(2)
     torch.set_float32_matmul_precision("highest")
@@ -100,7 +102,7 @@ def main():
                 defs=embed(cat, fields, tok, args.bert),
             )
     config.apply(net)
-    identity, folder = calibration_location(args.run, meta, checksum(args.run / "model.pt"), config)
+    identity, folder = calibration_location(assets_dir, meta, checksum(args.run / "model.pt"), config)
     assets = folder.parent
     assets.mkdir(parents=True, exist_ok=True)
     with (assets / "fit.lock").open("a") as lock:

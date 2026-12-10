@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "cave-docre"
 version = "0.1.0"
-description = "CAVE for few-shot document-level relation extraction"
+description = "Exemplar matching with structure-guided decoding for few-shot document-level relation extraction"
 requires-python = ">=3.11"
 dependencies = [
     "torch==2.8.0",

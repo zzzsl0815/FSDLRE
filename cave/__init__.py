@@ -1,1 +1,1 @@
-"""CAVE for few-shot document-level relation extraction."""
+"""Exemplar matching with structure-guided decoding for few-shot DocRE."""

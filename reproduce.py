@@ -11,7 +11,10 @@ from cave.configuration import DEFAULT_ABLATIONS, Ablation
 
 
 def run(module, *arguments):
-    subprocess.run([sys.executable, "-m", "cave." + module, *map(str, arguments)], check=True)
+    subprocess.run(
+        [sys.executable, "-m", "cave." + module, *map(str, arguments)],
+        check=True, cwd=Path(__file__).resolve().parent,
+    )
 
 
 def reproduce(args, benchmark, seed):
@@ -39,17 +42,35 @@ def reproduce(args, benchmark, seed):
         if args.stage in ("all", "calibrate") and any(configured[v].uses_source_assets for v in variants):
             run("calibrate", *common, "--run", checkpoint)
         if args.stage in ("all", "evaluate"):
-            metrics = checkpoint / "metrics"
-            metrics.mkdir(exist_ok=True)
             for variant in variants:
-                for domain in ("indomain", "crossdomain"):
-                    for shots in (1, 3):
-                        filename = f"{variant}-{domain}-{shots}.json"
-                        with TemporaryDirectory(dir=metrics) as tmp:
-                            result = Path(tmp) / filename
-                            run("predict", *common, "--run", checkpoint, "--domain", domain,
-                                "--shots", shots, "--config", args.config, "--variant", variant, "--metrics", result)
-                            result.replace(metrics / filename)
+                evaluate(common, checkpoint, checkpoint, args.config, variant)
+
+
+def evaluate(common, checkpoint, assets_dir, config, variant,
+             domains=("indomain", "crossdomain"), shots=(1, 3)):
+    metrics = assets_dir / "metrics"
+    metrics.mkdir(parents=True, exist_ok=True)
+    for domain in domains:
+        for count in shots:
+            filename = f"{variant}-{domain}-{count}.json"
+            with TemporaryDirectory(dir=metrics) as tmp:
+                result = Path(tmp) / filename
+                run("predict", *common, "--run", checkpoint, "--assets-dir", assets_dir,
+                    "--domain", domain, "--shots", count, "--config", config,
+                    "--variant", variant, "--metrics", result)
+                result.replace(metrics / filename)
+
+
+def prepare_environment(output):
+    cache = output / "cache"
+    temp = output / "tmp"
+    temp.mkdir(parents=True, exist_ok=True)
+    os.environ.update(
+        PYTHONHASHSEED="0", OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="2", MKL_NUM_THREADS="2",
+        CUBLAS_WORKSPACE_CONFIG=":4096:8", TOKENIZERS_PARALLELISM="false", TMPDIR=str(temp),
+    )
+    os.environ.setdefault("HF_HOME", str(cache / "huggingface"))
+    os.environ.setdefault("CUDA_CACHE_PATH", str(cache / "cuda"))
 
 
 def main():
@@ -69,15 +90,7 @@ def main():
     if Path(args.bert).exists():
         args.bert = str(Path(args.bert).resolve())
     os.chdir(Path(__file__).resolve().parent)
-    cache = args.output / "cache"
-    temp = args.output / "tmp"
-    temp.mkdir(parents=True, exist_ok=True)
-    os.environ.update(
-        PYTHONHASHSEED="0", OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="2", MKL_NUM_THREADS="2",
-        CUBLAS_WORKSPACE_CONFIG=":4096:8", TOKENIZERS_PARALLELISM="false", TMPDIR=str(temp),
-    )
-    os.environ.setdefault("HF_HOME", str(cache / "huggingface"))
-    os.environ.setdefault("CUDA_CACHE_PATH", str(cache / "cuda"))
+    prepare_environment(args.output)
     for benchmark in ((args.benchmark,) if args.benchmark else ("refredo", "fredo")):
         for seed in args.seeds:
             reproduce(args, benchmark, seed)
