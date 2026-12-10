@@ -1,0 +1,2 @@
+checkpoints/refredo/s366/full/model.pt filter=lfs diff=lfs merge=lfs -text
+checkpoints/fredo/s366/full/model.pt filter=lfs diff=lfs merge=lfs -text

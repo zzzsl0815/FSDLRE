@@ -1,0 +1,9 @@
+{
+  "benchmark": "refredo",
+  "domain": "indomain",
+  "shots": 3,
+  "seed": 366,
+  "sampling_seed": 366,
+  "source_supervision": true,
+  "source_weight": 0.1
+}
